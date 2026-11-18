@@ -540,7 +540,7 @@ func (a *API) StartExtendStreamTimer() {
 
 	// Google expires sessions after ~5 minutes; each successful extension
 	// returns a new expiresAt, so keep extending until the stream stops.
-	timer := time.NewTimer(time.Until(a.StreamExpiresAt) - time.Minute)
+	timer := time.NewTimer(extendDelay(a.StreamExpiresAt, time.Now()))
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	a.extendTimer = timer
@@ -575,18 +575,28 @@ func (a *API) StartExtendStreamTimer() {
 					return
 				}
 				fails = 0
-				// Clamp so a zero/past/short expiresAt from Google can't hot-loop ExtendStream
-				// at HTTP-round-trip rate (which would 429 and kill the goroutine).
-				d := time.Until(a.StreamExpiresAt) - time.Minute
-				if d < 30*time.Second {
-					d = 30 * time.Second
-				}
-				timer.Reset(d)
+				timer.Reset(extendDelay(a.StreamExpiresAt, time.Now()))
 			case <-stop:
 				return
 			}
 		}
 	}()
+}
+
+// minExtendDelay is the shortest wait between stream extensions. A var so
+// tests can shorten it.
+var minExtendDelay = 30 * time.Second
+
+// extendDelay is how long to wait before extending a session that expires at
+// expiresAt: a minute early, but never less than minExtendDelay, so a zero,
+// past or near expiresAt cannot make the loop extend at HTTP round-trip rate
+// (which would 429 and kill the goroutine). The minute comes off the time, not
+// the duration: for a zero expiresAt, Sub saturates at the minimum Duration and
+// subtracting from that wraps around to ~292 years, which would stop extending
+// altogether. The trade-off: an expiresAt less than minExtendDelay away is
+// extended after it has passed. From upstream 5fa15e7 (AlexxIT/go2rtc#2351).
+func extendDelay(expiresAt, now time.Time) time.Duration {
+	return max(expiresAt.Add(-time.Minute).Sub(now), minExtendDelay)
 }
 
 func (a *API) StopExtendStreamTimer() {
